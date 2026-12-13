@@ -1,4 +1,28 @@
 .vercel/
 node_modules/
 .DS_Store
+Thumbs.db
 *.log
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.secret
+credentials*.json
+secrets*.json
+
+# Local user data backups
+meu-mes-backup-*.json
+backups/
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo

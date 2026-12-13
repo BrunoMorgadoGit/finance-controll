@@ -2,8 +2,27 @@
   "use strict";
 
   const STORAGE_KEY = "meu-mes-data-v1";
+  const STORAGE_HASH_KEY = "meu-mes-integrity-v1";
+  const RATE_LIMIT_KEY = "meu-mes-rate-v1";
   const BACKUP_FORMAT = "meu-mes-backup";
   const BACKUP_VERSION = 1;
+  const MAX_BACKUP_BYTES = 2 * 1024 * 1024;
+  const MAX_RECORDS_PER_LIST = 10000;
+  const MAX_AMOUNT = 999999999.99;
+  const MAX_ID_LENGTH = 64;
+  const MAX_TITLE_LENGTH = 80;
+  const MAX_REASON_LENGTH = 120;
+  const MAX_NOTE_LENGTH = 180;
+  const VALID_VIEWS = new Set(["home", "calendar", "expenses"]);
+  const VALID_FILTERS = new Set(["all", "pending", "paid"]);
+  const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+  const RATE_LIMITS = {
+    write: { max: 20, windowMs: 60000 },
+    backupExport: { max: 5, windowMs: 60000 },
+    backupImport: { max: 5, windowMs: 60000 }
+  };
+  const rateLimitBuckets = new Map();
+  let backupBusy = false;
   const appRoot = document.getElementById("app");
   const modalRoot = document.getElementById("modal-root");
   const toastRoot = document.getElementById("toast");
@@ -77,13 +96,201 @@
     return '<svg class="' + (extraClass || "") + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + "</svg>";
   }
 
+  function safeJsonParse(raw) {
+    return JSON.parse(raw, (key, value) => (FORBIDDEN_KEYS.has(key) ? undefined : value));
+  }
+
+  function constantTimeEqual(left, right) {
+    if (typeof left !== "string" || typeof right !== "string" || left.length !== right.length) return false;
+    let diff = 0;
+    for (let index = 0; index < left.length; index += 1) {
+      diff |= left.charCodeAt(index) ^ right.charCodeAt(index);
+    }
+    return diff === 0;
+  }
+
+  async function computeSha256Hex(text) {
+    if (!window.crypto || !window.crypto.subtle || typeof TextEncoder !== "function") return null;
+    const encoded = new TextEncoder().encode(text);
+    const digest = await window.crypto.subtle.digest("SHA-256", encoded);
+    const bytes = new Uint8Array(digest);
+    let hex = "";
+    for (let index = 0; index < bytes.length; index += 1) {
+      hex += bytes[index].toString(16).padStart(2, "0");
+    }
+    return hex;
+  }
+
+  function canonicalBackupPayload(payload) {
+    return JSON.stringify({
+      format: payload.format,
+      version: payload.version,
+      exportedAt: payload.exportedAt,
+      expenses: payload.expenses.map(item => ({
+        id: item.id,
+        title: item.title,
+        reason: item.reason,
+        amount: item.amount,
+        category: item.category,
+        bank: item.bank,
+        date: item.date,
+        dueDate: item.dueDate,
+        paid: item.paid,
+        createdAt: item.createdAt
+      })),
+      events: payload.events.map(item => ({
+        id: item.id,
+        title: item.title,
+        date: item.date,
+        time: item.time,
+        note: item.note,
+        createdAt: item.createdAt
+      }))
+    });
+  }
+
+  function checkRateLimit(bucketName) {
+    const rule = RATE_LIMITS[bucketName];
+    if (!rule) return true;
+    const nowMs = Date.now();
+    let stored = null;
+    try {
+      const raw = sessionStorage.getItem(RATE_LIMIT_KEY);
+      stored = raw ? safeJsonParse(raw) : null;
+    } catch (error) {
+      stored = null;
+    }
+    const existing = stored && Array.isArray(stored[bucketName])
+      ? stored[bucketName]
+      : (rateLimitBuckets.get(bucketName) || []);
+    const recent = existing.filter(ts => typeof ts === "number" && Number.isFinite(ts) && nowMs - ts < rule.windowMs);
+    if (recent.length >= rule.max) {
+      rateLimitBuckets.set(bucketName, recent);
+      return false;
+    }
+    recent.push(nowMs);
+    rateLimitBuckets.set(bucketName, recent);
+    try {
+      const nextStore = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : Object.create(null);
+      nextStore[bucketName] = recent;
+      sessionStorage.setItem(RATE_LIMIT_KEY, JSON.stringify(nextStore));
+    } catch (error) {
+      // Ignore sessionStorage restrictions in private browsing modes.
+    }
+    return true;
+  }
+
+  function normalizeExpenseItem(item, index, seenIds) {
+    const label = "Gasto " + (index + 1) + ": ";
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { error: label + "registro inválido." };
+    }
+    if (typeof item.id !== "string" || !item.id.trim() || item.id.length > MAX_ID_LENGTH || seenIds.has(item.id)) {
+      return { error: label + "identificador ausente, muito longo ou repetido." };
+    }
+    if (typeof item.title !== "string" || !item.title.trim() || item.title.trim().length > MAX_TITLE_LENGTH) {
+      return { error: label + "descrição ausente ou muito longa." };
+    }
+    if (typeof item.amount !== "number" || !Number.isFinite(item.amount) || item.amount <= 0 || item.amount > MAX_AMOUNT) {
+      return { error: label + "o valor precisa estar entre R$ 0,01 e R$ 999.999.999,99." };
+    }
+    const reason = item.reason === undefined ? "" : item.reason;
+    if (typeof reason !== "string" || reason.trim().length > MAX_REASON_LENGTH) {
+      return { error: label + "o motivo do gasto é inválido." };
+    }
+    if (typeof item.category !== "string" || !categories.some(entry => entry.id === item.category)) {
+      return { error: label + "a categoria é inválida." };
+    }
+    if (typeof item.bank !== "string" || !bankList.some(entry => entry.id === item.bank)) {
+      return { error: label + "o banco ou cartão é inválido." };
+    }
+    if (!isValidDateKey(item.date)) {
+      return { error: label + "a data do gasto é inválida." };
+    }
+    const dueDate = item.dueDate === undefined ? "" : item.dueDate;
+    if (typeof dueDate !== "string" || (dueDate && !isValidDateKey(dueDate))) {
+      return { error: label + "o vencimento é inválido." };
+    }
+    const paid = item.paid === undefined ? !dueDate : item.paid;
+    if (typeof paid !== "boolean") {
+      return { error: label + "o estado de pagamento é inválido." };
+    }
+    if (item.createdAt !== undefined && (typeof item.createdAt !== "string" || item.createdAt.length > 40)) {
+      return { error: label + "a data de criação é inválida." };
+    }
+    seenIds.add(item.id);
+    return {
+      record: {
+        id: item.id,
+        title: item.title.trim(),
+        reason: reason.trim(),
+        amount: Math.round(item.amount * 100) / 100,
+        category: item.category,
+        bank: item.bank,
+        date: item.date,
+        dueDate: dueDate,
+        paid: paid,
+        createdAt: item.createdAt || ""
+      }
+    };
+  }
+
+  function normalizeEventItem(item, index, seenIds) {
+    const label = "Compromisso " + (index + 1) + ": ";
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { error: label + "registro inválido." };
+    }
+    if (typeof item.id !== "string" || !item.id.trim() || item.id.length > MAX_ID_LENGTH || seenIds.has(item.id)) {
+      return { error: label + "identificador ausente, muito longo ou repetido." };
+    }
+    if (typeof item.title !== "string" || !item.title.trim() || item.title.trim().length > MAX_TITLE_LENGTH) {
+      return { error: label + "descrição ausente ou muito longa." };
+    }
+    if (!isValidDateKey(item.date)) {
+      return { error: label + "a data é inválida." };
+    }
+    const time = item.time === undefined ? "" : item.time;
+    if (typeof time !== "string" || (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) {
+      return { error: label + "o horário é inválido." };
+    }
+    const note = item.note === undefined ? "" : item.note;
+    if (typeof note !== "string" || note.trim().length > MAX_NOTE_LENGTH) {
+      return { error: label + "a observação é inválida." };
+    }
+    if (item.createdAt !== undefined && (typeof item.createdAt !== "string" || item.createdAt.length > 40)) {
+      return { error: label + "a data de criação é inválida." };
+    }
+    seenIds.add(item.id);
+    return {
+      record: {
+        id: item.id,
+        title: item.title.trim(),
+        date: item.date,
+        time: time,
+        note: note.trim(),
+        createdAt: item.createdAt || ""
+      }
+    };
+  }
+
   function loadData() {
     try {
-      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-      return {
-        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-        events: Array.isArray(parsed.events) ? parsed.events : []
-      };
+      const parsed = safeJsonParse(localStorage.getItem(STORAGE_KEY) || "{}");
+      const rawExpenses = Array.isArray(parsed && parsed.expenses) ? parsed.expenses.slice(0, MAX_RECORDS_PER_LIST) : [];
+      const rawEvents = Array.isArray(parsed && parsed.events) ? parsed.events.slice(0, MAX_RECORDS_PER_LIST) : [];
+      const expenseIds = new Set();
+      const expenses = [];
+      for (let index = 0; index < rawExpenses.length; index += 1) {
+        const res = normalizeExpenseItem(rawExpenses[index], index, expenseIds);
+        if (res.record) expenses.push(res.record);
+      }
+      const eventIds = new Set();
+      const events = [];
+      for (let index = 0; index < rawEvents.length; index += 1) {
+        const res = normalizeEventItem(rawEvents[index], index, eventIds);
+        if (res.record) events.push(res.record);
+      }
+      return { expenses: expenses, events: events };
     } catch (error) {
       return { expenses: [], events: [] };
     }
@@ -91,7 +298,16 @@
 
   function saveData() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      const serialized = JSON.stringify(data);
+      localStorage.setItem(STORAGE_KEY, serialized);
+      computeSha256Hex(serialized).then(hash => {
+        if (!hash) return;
+        try {
+          localStorage.setItem(STORAGE_HASH_KEY, hash);
+        } catch (error) {
+          // Ignore quota errors on secondary integrity metadata.
+        }
+      }).catch(() => {});
       return true;
     } catch (error) {
       showToast("Não foi possível salvar. Confira o espaço disponível no navegador.");
@@ -112,102 +328,24 @@
     if (!Array.isArray(value.expenses) || !Array.isArray(value.events)) {
       return { error: "O backup precisa conter as listas de gastos e compromissos." };
     }
+    if (value.expenses.length > MAX_RECORDS_PER_LIST || value.events.length > MAX_RECORDS_PER_LIST) {
+      return { error: "O backup excede o limite máximo de registros permitido." };
+    }
 
     const expenseIds = new Set();
     const expenses = [];
     for (let index = 0; index < value.expenses.length; index += 1) {
-      const item = value.expenses[index];
-      const label = "Gasto " + (index + 1) + ": ";
-      if (!item || typeof item !== "object" || Array.isArray(item)) {
-        return { error: label + "registro inválido." };
-      }
-      if (typeof item.id !== "string" || !item.id.trim() || expenseIds.has(item.id)) {
-        return { error: label + "identificador ausente ou repetido." };
-      }
-      if (typeof item.title !== "string" || !item.title.trim()) {
-        return { error: label + "informe uma descrição." };
-      }
-      if (typeof item.amount !== "number" || !Number.isFinite(item.amount) || item.amount <= 0) {
-        return { error: label + "o valor precisa ser maior que zero." };
-      }
-      const reason = item.reason === undefined ? "" : item.reason;
-      if (typeof reason !== "string" || reason.length > 120) {
-        return { error: label + "o motivo do gasto é inválido." };
-      }
-      if (typeof item.category !== "string" || !item.category.trim()) {
-        return { error: label + "a categoria está ausente." };
-      }
-      if (typeof item.bank !== "string" || !item.bank.trim()) {
-        return { error: label + "o banco ou cartão está ausente." };
-      }
-      if (!isValidDateKey(item.date)) {
-        return { error: label + "a data do gasto é inválida." };
-      }
-      const dueDate = item.dueDate === undefined ? "" : item.dueDate;
-      if (typeof dueDate !== "string" || (dueDate && !isValidDateKey(dueDate))) {
-        return { error: label + "o vencimento é inválido." };
-      }
-      const paid = item.paid === undefined ? !dueDate : item.paid;
-      if (typeof paid !== "boolean") {
-        return { error: label + "o estado de pagamento é inválido." };
-      }
-      if (item.createdAt !== undefined && typeof item.createdAt !== "string") {
-        return { error: label + "a data de criação é inválida." };
-      }
-
-      expenseIds.add(item.id);
-      expenses.push({
-        id: item.id,
-        title: item.title.trim(),
-        reason: reason.trim(),
-        amount: item.amount,
-        category: item.category,
-        bank: item.bank,
-        date: item.date,
-        dueDate: dueDate,
-        paid: paid,
-        createdAt: item.createdAt || ""
-      });
+      const result = normalizeExpenseItem(value.expenses[index], index, expenseIds);
+      if (result.error) return { error: result.error };
+      expenses.push(result.record);
     }
 
     const eventIds = new Set();
     const events = [];
     for (let index = 0; index < value.events.length; index += 1) {
-      const item = value.events[index];
-      const label = "Compromisso " + (index + 1) + ": ";
-      if (!item || typeof item !== "object" || Array.isArray(item)) {
-        return { error: label + "registro inválido." };
-      }
-      if (typeof item.id !== "string" || !item.id.trim() || eventIds.has(item.id)) {
-        return { error: label + "identificador ausente ou repetido." };
-      }
-      if (typeof item.title !== "string" || !item.title.trim()) {
-        return { error: label + "informe uma descrição." };
-      }
-      if (!isValidDateKey(item.date)) {
-        return { error: label + "a data é inválida." };
-      }
-      const time = item.time === undefined ? "" : item.time;
-      if (typeof time !== "string" || (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) {
-        return { error: label + "o horário é inválido." };
-      }
-      const note = item.note === undefined ? "" : item.note;
-      if (typeof note !== "string") {
-        return { error: label + "a observação é inválida." };
-      }
-      if (item.createdAt !== undefined && typeof item.createdAt !== "string") {
-        return { error: label + "a data de criação é inválida." };
-      }
-
-      eventIds.add(item.id);
-      events.push({
-        id: item.id,
-        title: item.title.trim(),
-        date: item.date,
-        time: time,
-        note: note,
-        createdAt: item.createdAt || ""
-      });
+      const result = normalizeEventItem(value.events[index], index, eventIds);
+      if (result.error) return { error: result.error };
+      events.push(result.record);
     }
 
     return { data: { expenses: expenses, events: events } };
@@ -224,16 +362,26 @@
       eventCount + (eventCount === 1 ? " compromisso" : " compromissos");
   }
 
-  function downloadBackup() {
+  async function downloadBackup() {
+    if (backupBusy) return;
+    if (!checkRateLimit("backupExport")) {
+      setBackupStatus("Muitas exportações em sequência. Aguarde alguns segundos antes de tentar novamente.", "error");
+      return;
+    }
+    backupBusy = true;
     let url = "";
     try {
-      const backup = {
+      const corePayload = {
         format: BACKUP_FORMAT,
         version: BACKUP_VERSION,
         exportedAt: new Date().toISOString(),
         expenses: data.expenses,
         events: data.events
       };
+      const sha256 = await computeSha256Hex(canonicalBackupPayload(corePayload));
+      const backup = sha256
+        ? Object.assign({}, corePayload, { integrity: { algorithm: "SHA-256", hash: sha256 } })
+        : corePayload;
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
       url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -243,10 +391,12 @@
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setBackupStatus("Backup JSON baixado para este aparelho.", "success");
+      setBackupStatus(sha256 ? "Backup JSON com hash SHA-256 baixado para este aparelho." : "Backup JSON baixado para este aparelho.", "success");
     } catch (error) {
       if (url) URL.revokeObjectURL(url);
       setBackupStatus("Não foi possível gerar o arquivo de backup.", "error");
+    } finally {
+      backupBusy = false;
     }
   }
 
@@ -255,51 +405,90 @@
     if (input.id !== "backup-file") return;
     const file = input.files && input.files[0];
     input.value = "";
-    if (!file) return;
+    if (!file || backupBusy) return;
 
-    let contents;
+    if (!checkRateLimit("backupImport")) {
+      setBackupStatus("Muitas tentativas de restauração em sequência. Aguarde alguns segundos. Nenhum dado foi alterado.", "error");
+      return;
+    }
+    if (file.size > MAX_BACKUP_BYTES) {
+      setBackupStatus("Arquivo muito grande (limite máximo de 2 MB). Nenhum dado foi alterado.", "error");
+      return;
+    }
+
+    backupBusy = true;
     try {
-      contents = await file.text();
-    } catch (error) {
-      setBackupStatus("Não foi possível ler o arquivo selecionado. Tente escolher outro JSON. Nenhum dado foi alterado.", "error");
-      return;
-    }
+      let contents;
+      try {
+        contents = await file.text();
+      } catch (error) {
+        setBackupStatus("Não foi possível ler o arquivo selecionado. Tente escolher outro JSON. Nenhum dado foi alterado.", "error");
+        return;
+      }
 
-    let parsed;
-    try {
-      parsed = JSON.parse(contents);
-    } catch (error) {
-      setBackupStatus("O arquivo não contém um JSON válido. Nenhum dado foi alterado.", "error");
-      return;
-    }
+      let parsed;
+      try {
+        parsed = safeJsonParse(contents);
+      } catch (error) {
+        setBackupStatus("O arquivo não contém um JSON válido. Nenhum dado foi alterado.", "error");
+        return;
+      }
 
-    const result = validateBackup(parsed);
-    if (result.error) {
-      setBackupStatus("Backup inválido: " + result.error + " Nenhum dado foi alterado.", "error");
-      return;
-    }
+      const result = validateBackup(parsed);
+      if (result.error) {
+        setBackupStatus("Backup inválido: " + result.error + " Nenhum dado foi alterado.", "error");
+        return;
+      }
 
-    const imported = result.data;
-    const currentCount = data.expenses.length + data.events.length;
-    const currentSummary = backupRecordSummary(data.expenses.length, data.events.length);
-    const importedSummary = backupRecordSummary(imported.expenses.length, imported.events.length);
-    const warning = currentCount
-      ? "Este backup contém " + importedSummary + " e substituirá os " + currentSummary + " atualmente salvos. Essa troca não pode ser desfeita neste app. Deseja continuar?"
-      : "Este backup contém " + importedSummary + ". Deseja restaurá-lo neste aparelho?";
-    if (!window.confirm(warning)) {
-      setBackupStatus("Restauração cancelada. Seus dados não foram alterados.", "neutral");
-      return;
-    }
+      const imported = result.data;
+      let integrityNotice = "";
+      if (parsed.integrity !== undefined) {
+        const integrity = parsed.integrity;
+        if (!integrity || typeof integrity !== "object" || integrity.algorithm !== "SHA-256" ||
+            typeof integrity.hash !== "string" || !/^[a-f0-9]{64}$/i.test(integrity.hash) ||
+            typeof parsed.exportedAt !== "string") {
+          setBackupStatus("Backup rejeitado: metadados de integridade SHA-256 inválidos. Nenhum dado foi alterado.", "error");
+          return;
+        }
+        const expectedHash = await computeSha256Hex(canonicalBackupPayload({
+          format: parsed.format,
+          version: parsed.version,
+          exportedAt: parsed.exportedAt,
+          expenses: imported.expenses,
+          events: imported.events
+        }));
+        if (expectedHash && !constantTimeEqual(expectedHash, integrity.hash.toLowerCase())) {
+          setBackupStatus("Backup rejeitado: o hash SHA-256 não confere. O arquivo foi alterado ou está corrompido.", "error");
+          return;
+        }
+        integrityNotice = expectedHash ? " Integridade SHA-256 verificada." : "";
+      } else {
+        integrityNotice = " Aviso: este arquivo não possui hash SHA-256 de verificação; restaure apenas arquivos confiáveis.";
+      }
 
-    const previousData = data;
-    data = imported;
-    if (!saveData()) {
-      data = previousData;
-      setBackupStatus("O backup não foi aplicado porque o navegador não conseguiu salvar os dados.", "error", false);
-      return;
-    }
+      const currentCount = data.expenses.length + data.events.length;
+      const currentSummary = backupRecordSummary(data.expenses.length, data.events.length);
+      const importedSummary = backupRecordSummary(imported.expenses.length, imported.events.length);
+      const warning = (currentCount
+        ? "Este backup contém " + importedSummary + " e substituirá os " + currentSummary + " atualmente salvos. Essa troca não pode ser desfeita neste app."
+        : "Este backup contém " + importedSummary + ".") + integrityNotice + " Deseja continuar?";
+      if (!window.confirm(warning)) {
+        setBackupStatus("Restauração cancelada. Seus dados não foram alterados.", "neutral");
+        return;
+      }
 
-    setBackupStatus("Backup restaurado: " + importedSummary + ".", "success");
+      const previousData = data;
+      data = imported;
+      if (!saveData()) {
+        data = previousData;
+        setBackupStatus("O backup não foi aplicado porque o navegador não conseguiu salvar os dados.", "error", false);
+        return;
+      }
+
+      setBackupStatus("Backup restaurado: " + importedSummary + ".", "success");
+    } finally {
+      backupBusy = false;
+    }
   }
 
   function toDateKey(date) {
@@ -480,9 +669,9 @@
   }
 
   function renderCategoryCard() {
-    const totals = {};
+    const totals = Object.create(null);
     thisMonthExpenses().forEach(item => {
-      const key = item.category || "Outros";
+      const key = categoryInfo(item.category).id;
       totals[key] = (totals[key] || 0) + (Number(item.amount) || 0);
     });
     const items = Object.keys(totals).map(key => ({ name: key, value: totals[key], icon: categoryInfo(key).icon }))
@@ -641,9 +830,9 @@
   function renderExpenseList(items) {
     if (items.length === 0) return renderEmptyExpenses(expenseFilter);
     if (expenseFilter !== "all") return items.map(item => renderExpenseRow(item, { useDueDate: true })).join("");
-    const groups = {};
+    const groups = Object.create(null);
     items.forEach(item => {
-      const key = item.date || todayKey;
+      const key = isValidDateKey(item.date) ? item.date : todayKey;
       if (!groups[key]) groups[key] = [];
       groups[key].push(item);
     });
@@ -745,7 +934,7 @@
         '<form id="expense-form" data-id="' + escapeHtml(item ? item.id : "") + '"><div class="form-grid">' +
           '<div class="field full"><label class="field-label-with-icon" for="expense-title">' + icon("receipt") + 'O que foi?</label><input id="expense-title" name="title" type="text" maxlength="80" placeholder="Ex.: mercado, jogo novo, almoço…" value="' + escapeHtml(item ? item.title : "") + '" required autocomplete="off"><small class="field-hint">Use um nome curto para identificar o gasto.</small></div>' +
           '<div class="field full"><label class="field-label-with-icon" for="expense-reason">' + icon("sparkle", "field-icon-orange") + 'Por que você fez esse gasto? <span class="optional-label">(opcional)</span></label><input id="expense-reason" name="reason" type="text" maxlength="120" placeholder="Ex.: presente, sair com amigos…" value="' + escapeHtml(item ? item.reason || "" : "") + '" autocomplete="off"></div>' +
-          '<div class="field full"><label class="field-label-with-icon" for="expense-amount">' + icon("wallet") + 'Valor do gasto (R$)</label><input id="expense-amount" name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="0,00" value="' + escapeHtml(item ? item.amount : "") + '" required></div>' +
+          '<div class="field full"><label class="field-label-with-icon" for="expense-amount">' + icon("wallet") + 'Valor do gasto (R$)</label><input id="expense-amount" name="amount" type="number" inputmode="decimal" min="0.01" max="' + MAX_AMOUNT + '" step="0.01" placeholder="0,00" value="' + escapeHtml(item ? item.amount : "") + '" required></div>' +
           '<div class="field full"><span class="field-label field-label-with-icon" id="expense-category-label">' + icon("tag") + 'Escolha uma categoria</span><div class="category-picker" role="radiogroup" aria-labelledby="expense-category-label">' + renderCategoryPicker(item ? item.category : "Alimentação") + "</div></div>" +
           '<div class="field full"><label class="field-label-with-icon" for="expense-bank">' + icon("bank") + 'Qual banco ou cartão você usou?</label><div class="bank-select-wrap"><span class="bank-preview" data-bank-preview>' + bankMark(bank, true) + '</span><select id="expense-bank" name="bank" required>' + renderBankOptions(bank) + "</select></div></div>" +
           '<div class="field"><label class="field-label-with-icon" for="expense-date">' + icon("calendar") + 'Data do gasto</label><input id="expense-date" name="date" type="date" value="' + escapeHtml(dateValue) + '" required></div>' +
@@ -831,13 +1020,20 @@
   }
 
   function shiftMonth(amount) {
+    if (!Number.isInteger(amount) || (amount !== -1 && amount !== 1)) return;
+    const nextCursor = new Date(monthCursor.getFullYear(), monthCursor.getMonth() + amount, 1);
+    if (nextCursor.getFullYear() < 1970 || nextCursor.getFullYear() > 2100) return;
     monthShiftDirection = amount < 0 ? "previous" : "next";
-    monthCursor = new Date(monthCursor.getFullYear(), monthCursor.getMonth() + amount, 1);
+    monthCursor = nextCursor;
     if (activeView === "calendar") selectedDate = toDateKey(monthCursor);
     render();
   }
 
   function markPaid(id) {
+    if (!checkRateLimit("write")) {
+      showToast("Muitas ações em sequência. Aguarde alguns segundos.");
+      return;
+    }
     const item = data.expenses.find(entry => entry.id === id);
     if (!item) return;
     const previousPaidState = item.paid;
@@ -851,6 +1047,10 @@
   }
 
   function deleteRecord(type, id) {
+    if (!checkRateLimit("write")) {
+      showToast("Muitas ações em sequência. Aguarde alguns segundos.");
+      return;
+    }
     const list = type === "expense" ? data.expenses : data.events;
     const item = list.find(entry => entry.id === id);
     if (!item) return;
@@ -904,9 +1104,13 @@
     const viewButton = event.target.closest("[data-view]");
     if (viewButton) {
       event.preventDefault();
-      if (activeView !== viewButton.dataset.view) viewTransitionPending = true;
-      activeView = viewButton.dataset.view;
-      if (viewButton.dataset.filter) expenseFilter = viewButton.dataset.filter;
+      const targetView = viewButton.dataset.view;
+      if (!VALID_VIEWS.has(targetView)) return;
+      if (activeView !== targetView) viewTransitionPending = true;
+      activeView = targetView;
+      if (viewButton.dataset.filter && VALID_FILTERS.has(viewButton.dataset.filter)) {
+        expenseFilter = viewButton.dataset.filter;
+      }
       render();
       return;
     }
@@ -945,6 +1149,7 @@
       if (activeView === "calendar") selectedDate = todayKey;
       render();
     } else if (action === "select-date") {
+      if (!isValidDateKey(button.dataset.date)) return;
       selectedDate = button.dataset.date;
       const clickedDate = dateFromKey(selectedDate);
       if (clickedDate.getMonth() !== monthCursor.getMonth() || clickedDate.getFullYear() !== monthCursor.getFullYear()) {
@@ -952,6 +1157,7 @@
       }
       render();
     } else if (action === "set-filter") {
+      if (!VALID_FILTERS.has(button.dataset.filter)) return;
       expenseFilter = button.dataset.filter;
       render();
     } else if (action === "export-backup") {
@@ -968,6 +1174,10 @@
     const form = event.target;
     if (form.id !== "expense-form" && form.id !== "event-form") return;
     event.preventDefault();
+    if (!checkRateLimit("write")) {
+      showFormError(form, "Muitas alterações em sequência. Aguarde alguns segundos antes de tentar novamente.");
+      return;
+    }
     const formData = new FormData(form);
     const id = form.dataset.id;
 
@@ -980,16 +1190,16 @@
       const bank = String(formData.get("bank") || "");
       const date = String(formData.get("date") || "");
       const dueDate = String(formData.get("dueDate") || "");
-      if (!title) {
-        showFormError(form, "Informe a descrição do gasto.");
+      if (!title || title.length > MAX_TITLE_LENGTH) {
+        showFormError(form, "Informe a descrição do gasto (até " + MAX_TITLE_LENGTH + " caracteres).");
         return;
       }
-      if (reason.length > 120) {
-        showFormError(form, "O motivo deve ter até 120 caracteres.");
+      if (reason.length > MAX_REASON_LENGTH) {
+        showFormError(form, "O motivo deve ter até " + MAX_REASON_LENGTH + " caracteres.");
         return;
       }
-      if (!Number.isFinite(amount) || amount <= 0) {
-        showFormError(form, "Informe um valor maior que zero.");
+      if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) {
+        showFormError(form, "Informe um valor válido entre R$ 0,01 e R$ 999.999.999,99.");
         return;
       }
       if (!categories.some(item => item.id === category)) {
@@ -1009,11 +1219,15 @@
         return;
       }
       const existing = id ? data.expenses.find(item => item.id === id) : null;
+      if (!existing && data.expenses.length >= MAX_RECORDS_PER_LIST) {
+        showFormError(form, "Limite máximo de registros atingido neste aparelho.");
+        return;
+      }
       const record = {
-        id: id || makeId(),
+        id: existing ? existing.id : makeId(),
         title: title,
         reason: reason,
-        amount: amount,
+        amount: Math.round(amount * 100) / 100,
         category: category,
         bank: bank,
         date: date,
@@ -1044,8 +1258,9 @@
     const title = String(formData.get("title") || "").trim();
     const date = String(formData.get("date") || "");
     const time = String(formData.get("time") || "");
-    if (!title) {
-      showFormError(form, "Informe o que você precisa lembrar.");
+    const note = String(formData.get("note") || "").trim();
+    if (!title || title.length > MAX_TITLE_LENGTH) {
+      showFormError(form, "Informe o que você precisa lembrar (até " + MAX_TITLE_LENGTH + " caracteres).");
       return;
     }
     if (!isValidDateKey(date)) {
@@ -1056,13 +1271,21 @@
       showFormError(form, "Informe um horário válido.");
       return;
     }
+    if (note.length > MAX_NOTE_LENGTH) {
+      showFormError(form, "A observação deve ter até " + MAX_NOTE_LENGTH + " caracteres.");
+      return;
+    }
     const existing = id ? data.events.find(item => item.id === id) : null;
+    if (!existing && data.events.length >= MAX_RECORDS_PER_LIST) {
+      showFormError(form, "Limite máximo de compromissos atingido neste aparelho.");
+      return;
+    }
     const record = {
-      id: id || makeId(),
+      id: existing ? existing.id : makeId(),
       title: title,
       date: date,
       time: time,
-      note: String(formData.get("note") || "").trim(),
+      note: note,
       createdAt: existing ? existing.createdAt : new Date().toISOString()
     };
     const previousEvents = data.events;
