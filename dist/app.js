@@ -73,6 +73,8 @@
     bank: '<path d="m3 10 9-6 9 6H3Z"/><path d="M5 10v9M9 10v9M15 10v9M19 10v9M3 21h18M2 19h20"/>',
     sparkle: '<path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M5 7l1 14h12l1-14M9 7V4h6v3"/>',
+    search: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/>',
+    up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
     alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>'
   };
 
@@ -85,7 +87,15 @@
   let modalReturnFocus = null;
   let modalExpandPending = false;
   let viewTransitionPending = false;
+  let viewSlideDirection = "";
+  let previousBottomTabPosition = "";
   let monthShiftDirection = "";
+  let bottomPanel = "";
+  let bottomSearchQuery = "";
+  let bottomAddPressTimer = null;
+  let bottomAddPressOrigin = null;
+  let suppressQuickAddClickUntil = 0;
+  let lastScrollY = window.scrollY || 0;
   let deferredInstallPrompt = null;
   let toastTimer = null;
   let toastSequence = 0;
@@ -880,27 +890,149 @@
     return '<button class="bottom-link' + (active ? " active" : "") + transition + '" type="button" data-view="' + view + '" aria-current="' + (active ? "page" : "false") + '">' + icon(iconName) + "<span>" + label + "</span></button>";
   }
 
+  function bottomTabPosition(view) {
+    return view === "home" || view === "expenses" ? view : "";
+  }
+
+  function viewOrder(view) {
+    return view === "home" ? 0 : view === "calendar" ? 1 : 2;
+  }
+
+  function normalizeSearchText(value) {
+    return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
+  }
+
+  function renderBottomSearchResults(query) {
+    const normalizedQuery = normalizeSearchText(query).trim();
+    if (!normalizedQuery) return '<p class="drawer-hint">Busque por nome, motivo, categoria, banco ou compromisso.</p>';
+
+    const matches = [];
+    data.expenses.forEach(item => {
+      const searchText = [item.title, item.reason, item.category, item.bank, dateLabel(item.date, false), item.dueDate && dateLabel(item.dueDate, false)].join(" ");
+      if (normalizeSearchText(searchText).includes(normalizedQuery)) {
+        matches.push({ type: "expense", id: item.id, title: item.title, detail: [item.category, dateLabel(item.date, false)].filter(Boolean).join(" · "), value: money(item.amount), date: item.date });
+      }
+    });
+    data.events.forEach(item => {
+      const searchText = [item.title, item.note, item.time, dateLabel(item.date, false)].join(" ");
+      if (normalizeSearchText(searchText).includes(normalizedQuery)) {
+        matches.push({ type: "event", id: item.id, title: item.title, detail: [dateLabel(item.date, false), item.time].filter(Boolean).join(" · "), value: "", date: item.date });
+      }
+    });
+    matches.sort((left, right) => String(right.date).localeCompare(String(left.date)));
+    if (!matches.length) return '<p class="drawer-empty">Nenhum gasto ou compromisso encontrado.</p>';
+
+    const resultLabel = matches.length === 1 ? "1 resultado" : matches.length + " resultados";
+    return '<p class="drawer-result-count" role="status">' + resultLabel + (matches.length > 6 ? " · mostrando os 6 mais recentes" : "") + '</p><div class="drawer-results">' + matches.slice(0, 6).map(item =>
+      '<button class="drawer-result" type="button" data-action="open-search-result-' + item.type + '" data-id="' + escapeHtml(item.id) + '"><span class="drawer-result-icon' + (item.type === "event" ? " event" : "") + '">' + icon(item.type === "event" ? "calendar" : "receipt") + '</span><span class="drawer-result-copy"><strong>' + escapeHtml(item.title) + '</strong><small>' + escapeHtml(item.detail) + '</small></span>' + (item.value ? '<span class="drawer-result-value">' + escapeHtml(item.value) + "</span>" : "") + "</button>"
+    ).join("") + "</div>";
+  }
+
+  function renderBottomPanel() {
+    if (!bottomPanel) return "";
+    if (bottomPanel === "search") {
+      return '<section class="bottom-drawer search-drawer" role="search" aria-label="Buscar registros"><div class="drawer-heading"><div><strong>Buscar no seu mês</strong><small>Gastos e compromissos salvos neste aparelho</small></div><button class="drawer-close" type="button" data-action="close-bottom-panel" aria-label="Fechar busca">' + icon("close") + "</button></div>" +
+        '<div class="drawer-search-field">' + icon("search") + '<input id="bottom-search-input" type="search" value="' + escapeHtml(bottomSearchQuery) + '" placeholder="Ex.: mercado, games, aluguel…" aria-label="Buscar gastos e compromissos" autocomplete="off"><button class="search-clear' + (bottomSearchQuery ? " visible" : "") + '" type="button" data-action="clear-bottom-search" aria-label="Limpar busca">' + icon("close") + "</button></div>" +
+        '<div id="bottom-search-results" class="bottom-search-results" aria-live="polite">' + renderBottomSearchResults(bottomSearchQuery) + "</div></section>";
+    }
+
+    const shortcuts = bottomPanel === "shortcuts";
+    const actions = [
+      { action: "bottom-add-expense", label: "Cadastrar gasto", detail: "Compra, conta ou outro gasto", iconName: "receipt" },
+      { action: "bottom-add-event", label: "Adicionar compromisso", detail: "Guardar uma data importante", iconName: "calendar" }
+    ];
+    if (shortcuts) {
+      actions.push(
+        { action: "bottom-pending", label: "Contas a pagar", detail: "Ver vencimentos pendentes", iconName: "clock" },
+        { action: "bottom-open-agenda", label: "Abrir agenda", detail: "Ver compromissos do mês", iconName: "calendar" }
+      );
+    }
+    return '<section class="bottom-drawer action-drawer' + (shortcuts ? " shortcut-drawer" : "") + '" aria-label="' + (shortcuts ? "Atalhos rápidos" : "Adicionar") + '"><div class="drawer-heading"><div><strong>' + (shortcuts ? "Atalhos rápidos" : "O que vamos anotar?") + '</strong><small>' + (shortcuts ? "Ações frequentes para chegar mais rápido" : "Escolha uma ação para continuar") + '</small></div><button class="drawer-close" type="button" data-action="close-bottom-panel" aria-label="Fechar atalhos">' + icon("close") + '</button></div><div class="drawer-actions">' + actions.map(item =>
+      '<button class="drawer-action" type="button" data-action="' + item.action + '"><span class="drawer-action-icon">' + icon(item.iconName) + '</span><span><strong>' + item.label + '</strong><small>' + item.detail + "</small></span></button>"
+    ).join("") + "</div></section>";
+  }
+
+  function renderBottomNav() {
+    const tabPosition = bottomTabPosition(activeView) || "none";
+    const fromPosition = previousBottomTabPosition;
+    const toTranslate = tabPosition === "expenses" ? "327%" : "0%";
+    const fromTranslate = fromPosition === "expenses" ? "327%" : "0%";
+    const slideIndicator = viewTransitionPending && fromPosition && tabPosition !== "none" && fromPosition !== tabPosition;
+    const searchActive = bottomPanel === "search";
+    const addActive = bottomPanel === "actions" || bottomPanel === "shortcuts";
+    return '<nav class="bottom-nav' + (slideIndicator ? " tab-sliding" : "") + '" aria-label="Navegação inferior" data-tab-position="' + tabPosition + '" style="--tab-from:' + fromTranslate + ";--tab-to:" + toTranslate + '">' +
+      bottomLink("home", "Início", "home") +
+      '<button class="bottom-search' + (searchActive ? " active" : "") + '" type="button" data-action="toggle-bottom-search" aria-label="Buscar" aria-expanded="' + searchActive + '">' + icon("search") + "<span>Buscar</span></button>" +
+      '<button class="bottom-add' + (addActive ? " expanded" : "") + '" type="button" data-action="quick-add" aria-label="' + (addActive ? "Fechar atalhos" : "Adicionar gasto ou compromisso. Segure para ver atalhos.") + '" title="Toque para adicionar; segure para ver atalhos rápidos" aria-expanded="' + addActive + '">' + icon(addActive ? "close" : "plus") + "</button>" +
+      bottomLink("expenses", "Gastos", "receipt") + "</nav>";
+  }
+
+  function toggleBottomPanel(panel) {
+    if (bottomPanel === panel) {
+      closeBottomPanel(true);
+      return;
+    }
+    bottomPanel = panel;
+    if (panel === "search") bottomSearchQuery = "";
+    render();
+    const target = panel === "search" ? appRoot.querySelector("#bottom-search-input") : appRoot.querySelector(".drawer-action");
+    target?.focus({ preventScroll: true });
+  }
+
+  function closeBottomPanel(restoreFocus) {
+    const closedPanel = bottomPanel;
+    bottomPanel = "";
+    bottomSearchQuery = "";
+    render();
+    if (!restoreFocus) return;
+    const target = appRoot.querySelector(closedPanel === "search" ? '[data-action="toggle-bottom-search"]' : '[data-action="quick-add"]');
+    target?.focus({ preventScroll: true });
+  }
+
+  function updateScrollEffects() {
+    const shell = appRoot.querySelector(".app-shell");
+    if (!shell) return;
+    const scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const scrollingDown = scrollY > lastScrollY + 2;
+    const scrollingUp = scrollY < lastScrollY - 2;
+    shell.classList.toggle("is-scrolled", scrollY > 24);
+    shell.classList.toggle("show-back-to-top", scrollY > 420);
+    if (bottomPanel || activeModal || scrollY < 90 || scrollingUp) shell.classList.remove("nav-hidden");
+    else if (scrollingDown && scrollY > 140) shell.classList.add("nav-hidden");
+    lastScrollY = scrollY;
+  }
+
   function render() {
     const viewContent = activeView === "calendar" ? renderCalendar() : activeView === "expenses" ? renderExpenses() : renderHome();
-    const viewClass = viewTransitionPending ? " view-reveal" : "";
+    const viewClass = viewTransitionPending ? " view-reveal view-slide-" + viewSlideDirection : "";
     const agendaTransition = activeView === "calendar" && viewTransitionPending ? " view-transition" : "";
+    const shellClasses = "app-shell" + (bottomPanel ? " bottom-panel-open" : "") + (bottomPanel === "actions" || bottomPanel === "shortcuts" ? " actions-panel-open" : "");
     appRoot.innerHTML =
-      '<div class="app-shell"><aside class="sidebar"><a class="brand" href="./" data-view="home" aria-label="Meu mês, início"><span class="brand-mark">M</span><span><strong class="brand-name">Meu mês</strong><small class="brand-sub">gastos e compromissos</small></span></a>' +
+      '<div class="' + shellClasses + '"><aside class="sidebar"><a class="brand" href="./" data-view="home" aria-label="Meu mês, início"><span class="brand-mark">M</span><span><strong class="brand-name">Meu mês</strong><small class="brand-sub">gastos e compromissos</small></span></a>' +
         '<div class="sidebar-label">Menu</div><nav class="nav-list" aria-label="Navegação principal">' + navButton("home", "Início", "home") + navButton("calendar", "Calendário", "calendar") + navButton("expenses", "Gastos", "receipt") + '</nav>' +
         '<div class="sidebar-spacer"></div><div class="privacy-note">' + icon("shield") + "<span>Seus registros ficam salvos neste navegador, sem conta ou sincronização.</span></div>" +
         '<button class="install-side" type="button" data-action="install">' + icon("phone") + "Adicionar à tela inicial</button></aside>" +
         '<section class="main-shell"><header class="topbar"><div class="topbar-caption">' + escapeHtml(fullTodayLabel()) + '</div><div class="mobile-brand"><span class="brand-mark">M</span><strong class="brand-name">Meu mês</strong></div>' +
           '<div class="topbar-actions"><button class="icon-button" type="button" data-action="install" aria-label="Adicionar à tela inicial">' + icon("phone") + '</button><button class="button-primary" type="button" data-action="add-expense">' + icon("plus") + "Novo gasto</button></div></header>" +
           '<main id="main-content" class="content' + viewClass + '" tabindex="-1">' + viewContent + "</main></section>" +
-        '<nav class="bottom-nav" aria-label="Navegação inferior">' + bottomLink("home", "Início", "home") +
-          '<button class="bottom-add" type="button" data-action="quick-add" aria-label="Adicionar gasto ou compromisso">' + icon("plus") + "</button>" + bottomLink("expenses", "Gastos", "receipt") + "</nav>" +
-        '<button class="agenda-fab' + (activeView === "calendar" ? " active" : "") + agendaTransition + '" type="button" data-view="calendar" aria-label="Abrir agenda" title="Agenda"' + (activeView === "calendar" ? ' aria-current="page"' : "") + ">" + icon("calendar") + "</button></div>";
+        renderBottomNav() + renderBottomPanel() +
+        '<button class="agenda-fab' + (activeView === "calendar" ? " active" : "") + agendaTransition + '" type="button" data-view="calendar" aria-label="Abrir agenda" title="Agenda"' + (activeView === "calendar" ? ' aria-current="page"' : "") + ">" + icon("calendar") + "</button>" +
+        '<button class="back-to-top" type="button" data-action="back-to-top" aria-label="Voltar ao topo" title="Voltar ao topo">' + icon("up") + "</button></div>";
     modalRoot.innerHTML = renderModal(modalExpandPending);
     const appShell = appRoot.querySelector(".app-shell");
     if (appShell) appShell.inert = Boolean(activeModal);
+    updateScrollEffects();
     viewTransitionPending = false;
+    viewSlideDirection = "";
     monthShiftDirection = "";
     modalExpandPending = false;
+  }
+
+  function prepareViewTransition(nextView) {
+    if (activeView === nextView) return;
+    previousBottomTabPosition = bottomTabPosition(activeView);
+    viewSlideDirection = viewOrder(nextView) >= viewOrder(activeView) ? "next" : "previous";
+    viewTransitionPending = true;
   }
 
   function renderBankOptions(selected) {
@@ -974,7 +1106,7 @@
   }
 
   function openModal(type, id, date) {
-    if (!activeModal) {
+    if (!activeModal && !modalReturnFocus) {
       const target = document.activeElement;
       modalReturnFocus = target && typeof target.focus === "function" ? {
         action: target.dataset && target.dataset.action || "",
@@ -1111,19 +1243,64 @@
       if (viewButton.dataset.filter && VALID_FILTERS.has(viewButton.dataset.filter)) {
         expenseFilter = viewButton.dataset.filter;
       }
+      prepareViewTransition(viewButton.dataset.view);
+      activeView = viewButton.dataset.view;
+      if (viewButton.dataset.filter) expenseFilter = viewButton.dataset.filter;
+      bottomPanel = "";
+      bottomSearchQuery = "";
       render();
       return;
     }
 
     const button = event.target.closest("[data-action]");
     if (!button) return;
+    if (bottomPanel && !button.closest(".bottom-drawer, .bottom-nav, .back-to-top")) {
+      closeBottomPanel(false);
+      return;
+    }
     const action = button.dataset.action;
 
     if (action === "close-modal") {
       if (button.classList.contains("sheet-overlay") && event.target !== button) return;
       closeModal();
     } else if (action === "quick-add") {
-      openModal("chooser");
+      if (Date.now() < suppressQuickAddClickUntil) return;
+      toggleBottomPanel("actions");
+    } else if (action === "toggle-bottom-search") {
+      toggleBottomPanel("search");
+    } else if (action === "close-bottom-panel") {
+      closeBottomPanel(true);
+    } else if (action === "clear-bottom-search") {
+      bottomSearchQuery = "";
+      const input = appRoot.querySelector("#bottom-search-input");
+      const results = appRoot.querySelector("#bottom-search-results");
+      if (input) input.value = "";
+      if (results) results.innerHTML = renderBottomSearchResults("");
+      button.classList.remove("visible");
+      input?.focus({ preventScroll: true });
+    } else if (action === "bottom-add-expense" || action === "bottom-add-event") {
+      modalReturnFocus = { action: "quick-add", view: "", id: "", label: "Adicionar gasto ou compromisso. Segure para ver atalhos." };
+      bottomPanel = "";
+      bottomSearchQuery = "";
+      openModal(action === "bottom-add-expense" ? "expense" : "event", null, action === "bottom-add-event" ? selectedDate : null);
+    } else if (action === "bottom-pending") {
+      bottomPanel = "";
+      bottomSearchQuery = "";
+      expenseFilter = "pending";
+      prepareViewTransition("expenses");
+      activeView = "expenses";
+      render();
+    } else if (action === "bottom-open-agenda") {
+      bottomPanel = "";
+      bottomSearchQuery = "";
+      prepareViewTransition("calendar");
+      activeView = "calendar";
+      render();
+    } else if (action === "open-search-result-expense" || action === "open-search-result-event") {
+      modalReturnFocus = { action: "toggle-bottom-search", view: "", id: "", label: "Buscar" };
+      bottomPanel = "";
+      bottomSearchQuery = "";
+      openModal(action === "open-search-result-expense" ? "expense" : "event", button.dataset.id);
     } else if (action === "choose-expense") {
       openModal("expense");
     } else if (action === "choose-event") {
@@ -1167,6 +1344,9 @@
       if (input) input.click();
     } else if (action === "install") {
       installApp();
+    } else if (action === "back-to-top") {
+      const prefersReducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: 0, behavior: prefersReducedMotion ? "auto" : "smooth" });
     }
   }
 
@@ -1299,8 +1479,10 @@
     selectedDate = date;
     const parsedDate = dateFromKey(date);
     monthCursor = new Date(parsedDate.getFullYear(), parsedDate.getMonth(), 1);
-    if (activeView !== "calendar") viewTransitionPending = true;
+    prepareViewTransition("calendar");
     activeView = "calendar";
+    bottomPanel = "";
+    bottomSearchQuery = "";
     activeModal = null;
     render();
     focusMainContent();
@@ -1309,6 +1491,53 @@
 
   appRoot.addEventListener("click", handleClick);
   appRoot.addEventListener("change", importBackupFile);
+  appRoot.addEventListener("input", event => {
+    if (event.target.id !== "bottom-search-input") return;
+    bottomSearchQuery = event.target.value;
+    const results = appRoot.querySelector("#bottom-search-results");
+    const clearButton = appRoot.querySelector(".search-clear");
+    if (results) results.innerHTML = renderBottomSearchResults(bottomSearchQuery);
+    if (clearButton) clearButton.classList.toggle("visible", Boolean(bottomSearchQuery));
+  });
+  appRoot.addEventListener("pointerdown", event => {
+    const addButton = event.target.closest('[data-action="quick-add"]');
+    if (!addButton || (event.button !== undefined && event.button !== 0)) return;
+    window.clearTimeout(bottomAddPressTimer);
+    bottomAddPressOrigin = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    bottomAddPressTimer = window.setTimeout(() => {
+      suppressQuickAddClickUntil = Date.now() + 900;
+      bottomPanel = "shortcuts";
+      render();
+      appRoot.querySelector(".drawer-action")?.focus({ preventScroll: true });
+    }, 520);
+  });
+  document.addEventListener("pointermove", event => {
+    if (!bottomAddPressOrigin || event.pointerId !== bottomAddPressOrigin.pointerId) return;
+    if (Math.abs(event.clientX - bottomAddPressOrigin.x) < 10 && Math.abs(event.clientY - bottomAddPressOrigin.y) < 10) return;
+    window.clearTimeout(bottomAddPressTimer);
+    bottomAddPressTimer = null;
+    bottomAddPressOrigin = null;
+  }, { passive: true });
+  document.addEventListener("pointerup", () => {
+    window.clearTimeout(bottomAddPressTimer);
+    bottomAddPressTimer = null;
+    bottomAddPressOrigin = null;
+  });
+  document.addEventListener("pointercancel", () => {
+    window.clearTimeout(bottomAddPressTimer);
+    bottomAddPressTimer = null;
+    bottomAddPressOrigin = null;
+  });
+  appRoot.addEventListener("contextmenu", event => {
+    const addButton = event.target.closest('[data-action="quick-add"]');
+    if (!addButton) return;
+    event.preventDefault();
+    window.clearTimeout(bottomAddPressTimer);
+    suppressQuickAddClickUntil = Date.now() + 900;
+    bottomPanel = "shortcuts";
+    render();
+    appRoot.querySelector(".drawer-action")?.focus({ preventScroll: true });
+  });
   modalRoot.addEventListener("click", handleClick);
   modalRoot.addEventListener("keydown", event => {
     if (event.key !== "Tab") return;
@@ -1349,8 +1578,11 @@
     if (preview) preview.innerHTML = bankMark(event.target.value, true);
   });
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && activeModal) closeModal();
+    if (event.key !== "Escape") return;
+    if (activeModal) closeModal();
+    else if (bottomPanel) closeBottomPanel(true);
   });
+  window.addEventListener("scroll", updateScrollEffects, { passive: true });
 
   window.addEventListener("beforeinstallprompt", event => {
     event.preventDefault();
