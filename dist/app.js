@@ -887,11 +887,12 @@
   function bottomLink(view, label, iconName) {
     const active = activeView === view;
     const transition = active && viewTransitionPending ? " view-transition" : "";
-    return '<button class="bottom-link' + (active ? " active" : "") + transition + '" type="button" data-view="' + view + '" aria-current="' + (active ? "page" : "false") + '">' + icon(iconName) + "<span>" + label + "</span></button>";
+    const agenda = view === "calendar";
+    return '<button class="bottom-link' + (active ? " active" : "") + (agenda ? " bottom-agenda" : "") + transition + '" type="button" data-view="' + view + '" aria-current="' + (active ? "page" : "false") + '">' + (agenda ? '<span class="bottom-agenda-icon">' + icon(iconName) + "</span>" : icon(iconName)) + "<span>" + label + "</span></button>";
   }
 
   function bottomTabPosition(view) {
-    return view === "home" || view === "expenses" ? view : "";
+    return view === "home" || view === "calendar" || view === "expenses" ? view : "";
   }
 
   function viewOrder(view) {
@@ -932,7 +933,7 @@
     if (!bottomPanel) return "";
     if (bottomPanel === "search") {
       return '<section class="bottom-drawer search-drawer" role="search" aria-label="Buscar registros"><div class="drawer-heading"><div><strong>Buscar no seu mês</strong><small>Gastos e compromissos salvos neste aparelho</small></div><button class="drawer-close" type="button" data-action="close-bottom-panel" aria-label="Fechar busca">' + icon("close") + "</button></div>" +
-        '<div class="drawer-search-field">' + icon("search") + '<input id="bottom-search-input" type="search" value="' + escapeHtml(bottomSearchQuery) + '" placeholder="Ex.: mercado, games, aluguel…" aria-label="Buscar gastos e compromissos" autocomplete="off"><button class="search-clear' + (bottomSearchQuery ? " visible" : "") + '" type="button" data-action="clear-bottom-search" aria-label="Limpar busca">' + icon("close") + "</button></div>" +
+        '<div class="drawer-search-field">' + icon("search") + '<input id="bottom-search-input" type="search" value="' + escapeHtml(bottomSearchQuery) + '" placeholder="Ex.: mercado, games" aria-label="Buscar gastos e compromissos" autocomplete="off"><button class="search-clear' + (bottomSearchQuery ? " visible" : "") + '" type="button" data-action="clear-bottom-search" aria-label="Limpar busca">' + icon("close") + "</button></div>" +
         '<div id="bottom-search-results" class="bottom-search-results" aria-live="polite">' + renderBottomSearchResults(bottomSearchQuery) + "</div></section>";
     }
 
@@ -955,8 +956,9 @@
   function renderBottomNav() {
     const tabPosition = bottomTabPosition(activeView) || "none";
     const fromPosition = previousBottomTabPosition;
-    const toTranslate = tabPosition === "expenses" ? "327%" : "0%";
-    const fromTranslate = fromPosition === "expenses" ? "327%" : "0%";
+    const tabTranslate = { home: "0%", expenses: "333%", calendar: "444%" };
+    const toTranslate = tabTranslate[tabPosition] || "0%";
+    const fromTranslate = tabTranslate[fromPosition] || "0%";
     const slideIndicator = viewTransitionPending && fromPosition && tabPosition !== "none" && fromPosition !== tabPosition;
     const searchActive = bottomPanel === "search";
     const addActive = bottomPanel === "actions" || bottomPanel === "shortcuts";
@@ -964,7 +966,8 @@
       bottomLink("home", "Início", "home") +
       '<button class="bottom-search' + (searchActive ? " active" : "") + '" type="button" data-action="toggle-bottom-search" aria-label="Buscar" aria-expanded="' + searchActive + '">' + icon("search") + "<span>Buscar</span></button>" +
       '<button class="bottom-add' + (addActive ? " expanded" : "") + '" type="button" data-action="quick-add" aria-label="' + (addActive ? "Fechar atalhos" : "Adicionar gasto ou compromisso. Segure para ver atalhos.") + '" title="Toque para adicionar; segure para ver atalhos rápidos" aria-expanded="' + addActive + '">' + icon(addActive ? "close" : "plus") + "</button>" +
-      bottomLink("expenses", "Gastos", "receipt") + "</nav>";
+      bottomLink("expenses", "Gastos", "receipt") +
+      bottomLink("calendar", "Agenda", "calendar") + "</nav>";
   }
 
   function toggleBottomPanel(panel) {
@@ -1005,18 +1008,16 @@
   function render() {
     const viewContent = activeView === "calendar" ? renderCalendar() : activeView === "expenses" ? renderExpenses() : renderHome();
     const viewClass = viewTransitionPending ? " view-reveal view-slide-" + viewSlideDirection : "";
-    const agendaTransition = activeView === "calendar" && viewTransitionPending ? " view-transition" : "";
     const shellClasses = "app-shell" + (bottomPanel ? " bottom-panel-open" : "") + (bottomPanel === "actions" || bottomPanel === "shortcuts" ? " actions-panel-open" : "");
     appRoot.innerHTML =
       '<div class="' + shellClasses + '"><aside class="sidebar"><a class="brand" href="./" data-view="home" aria-label="Meu mês, início"><span class="brand-mark">M</span><span><strong class="brand-name">Meu mês</strong><small class="brand-sub">gastos e compromissos</small></span></a>' +
-        '<div class="sidebar-label">Menu</div><nav class="nav-list" aria-label="Navegação principal">' + navButton("home", "Início", "home") + navButton("calendar", "Calendário", "calendar") + navButton("expenses", "Gastos", "receipt") + '</nav>' +
+        '<div class="sidebar-label">Menu</div><nav class="nav-list" aria-label="Navegação principal">' + navButton("home", "Início", "home") + navButton("calendar", "Agenda", "calendar") + navButton("expenses", "Gastos", "receipt") + '</nav>' +
         '<div class="sidebar-spacer"></div><div class="privacy-note">' + icon("shield") + "<span>Seus registros ficam salvos neste navegador, sem conta ou sincronização.</span></div>" +
         '<button class="install-side" type="button" data-action="install">' + icon("phone") + "Adicionar à tela inicial</button></aside>" +
         '<section class="main-shell"><header class="topbar"><div class="topbar-caption">' + escapeHtml(fullTodayLabel()) + '</div><div class="mobile-brand"><span class="brand-mark">M</span><strong class="brand-name">Meu mês</strong></div>' +
           '<div class="topbar-actions"><button class="icon-button" type="button" data-action="install" aria-label="Adicionar à tela inicial">' + icon("phone") + '</button><button class="button-primary" type="button" data-action="add-expense">' + icon("plus") + "Novo gasto</button></div></header>" +
           '<main id="main-content" class="content' + viewClass + '" tabindex="-1">' + viewContent + "</main></section>" +
         renderBottomNav() + renderBottomPanel() +
-        '<button class="agenda-fab' + (activeView === "calendar" ? " active" : "") + agendaTransition + '" type="button" data-view="calendar" aria-label="Abrir agenda" title="Agenda"' + (activeView === "calendar" ? ' aria-current="page"' : "") + ">" + icon("calendar") + "</button>" +
         '<button class="back-to-top" type="button" data-action="back-to-top" aria-label="Voltar ao topo" title="Voltar ao topo">' + icon("up") + "</button></div>";
     modalRoot.innerHTML = renderModal(modalExpandPending);
     const appShell = appRoot.querySelector(".app-shell");
