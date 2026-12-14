@@ -1,4 +1,4 @@
-const CACHE_NAME = "meu-mes-shell-v4";
+const CACHE_NAME = "meu-mes-shell-v5";
 const CACHE_PREFIX = "meu-mes-shell-";
 const APP_FILES = [
   "./",

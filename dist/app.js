@@ -98,6 +98,7 @@
   let monthShiftDirection = "";
   let bottomPanel = "";
   let bottomSearchQuery = "";
+  let searchViewportFrame = 0;
   let bottomAddPressTimer = null;
   let bottomAddPressOrigin = null;
   let suppressQuickAddClickUntil = 0;
@@ -761,9 +762,11 @@
       duePill = '<span class="due-pill' + (item.paid ? " paid" : overdue ? " overdue" : "") + '">' + (item.paid ? "Paga" : escapeHtml(dueDescription(item.dueDate))) + "</span>";
     }
     const editButton = '<button class="row-edit" type="button" data-action="edit-expense" data-id="' + escapeHtml(item.id) + '" aria-label="Editar ' + escapeHtml(item.title) + '">' + icon("edit") + "</button>";
+    const deleteVerb = currentLocale() === "en-US" ? "Delete" : "Excluir";
+    const deleteButton = '<button class="row-delete" type="button" data-action="delete-expense" data-id="' + escapeHtml(item.id) + '" aria-label="' + escapeHtml(deleteVerb + " " + item.title) + '" title="' + escapeHtml(deleteVerb + " " + item.title) + '">' + icon("trash") + "<span>Excluir</span></button>";
     return '<div class="expense-row">' + bankMark(item.bank, false) +
           '<div class="expense-copy"><div class="expense-name" data-user-content>' + escapeHtml(item.title) + '</div>' + (typeof item.reason === "string" && item.reason.trim() ? '<div class="expense-reason" data-user-content>' + escapeHtml(item.reason) + '</div>' : "") + '<div class="expense-meta"><span>' + category.icon + " " + escapeHtml(categoryLabel(item.category || "Outros")) + '</span><span class="meta-separator"></span><span>' + escapeHtml(dateLabel(date, false)) + "</span>" + (duePill ? '<span class="meta-separator"></span>' + duePill : "") + "</div></div>" +
-      '<span class="expense-amount">' + money(item.amount) + "</span>" + editButton + "</div>";
+      '<span class="expense-amount">' + money(item.amount) + '</span><div class="expense-row-actions">' + editButton + deleteButton + "</div></div>";
   }
 
   function renderEmptyExpenses(kind) {
@@ -1024,6 +1027,24 @@
     target?.focus({ preventScroll: true });
   }
 
+  function syncSearchViewport() {
+    const viewport = window.visualViewport;
+    const top = viewport && Number.isFinite(viewport.offsetTop) ? viewport.offsetTop : 0;
+    const height = viewport && Number.isFinite(viewport.height)
+      ? viewport.height
+      : window.innerHeight || document.documentElement.clientHeight;
+    appRoot.style.setProperty("--search-viewport-top", Math.max(0, top) + "px");
+    appRoot.style.setProperty("--search-viewport-height", Math.max(0, height) + "px");
+  }
+
+  function scheduleSearchViewportSync() {
+    if (searchViewportFrame) return;
+    searchViewportFrame = window.requestAnimationFrame(() => {
+      searchViewportFrame = 0;
+      syncSearchViewport();
+    });
+  }
+
   function updateScrollEffects() {
     const shell = appRoot.querySelector(".app-shell");
     if (!shell) return;
@@ -1040,7 +1061,7 @@
   function render() {
     const viewContent = activeView === "calendar" ? renderCalendar() : activeView === "expenses" ? renderExpenses() : renderHome();
     const viewClass = viewTransitionPending ? " view-reveal view-slide-" + viewSlideDirection : "";
-    const shellClasses = "app-shell" + (bottomPanel ? " bottom-panel-open" : "") + (bottomPanel === "actions" || bottomPanel === "shortcuts" ? " actions-panel-open" : "");
+    const shellClasses = "app-shell" + (bottomPanel ? " bottom-panel-open" : "") + (bottomPanel === "actions" || bottomPanel === "shortcuts" ? " actions-panel-open" : "") + (bottomPanel === "search" ? " search-open" : "");
     const theme = preferences ? preferences.getTheme() : "light";
     const english = currentLocale() === "en-US";
     const themeAction = theme === "dark" ? (english ? "Enable light theme" : "Ativar tema claro") : (english ? "Enable dark theme" : "Ativar tema escuro");
@@ -1060,6 +1081,7 @@
       translations.translate(appRoot);
       translations.translate(modalRoot);
     }
+    syncSearchViewport();
     const appShell = appRoot.querySelector(".app-shell");
     if (appShell) appShell.inert = Boolean(activeModal);
     updateScrollEffects();
@@ -1230,9 +1252,12 @@
     const list = type === "expense" ? data.expenses : data.events;
     const item = list.find(entry => entry.id === id);
     if (!item) return;
-    const confirmMessage = currentLocale() === "en-US"
-      ? "Delete this " + (type === "expense" ? "expense" : "plan") + "?"
-      : "Excluir este " + (type === "expense" ? "gasto" : "compromisso") + "?";
+    const english = currentLocale() === "en-US";
+    const confirmMessage = type === "expense"
+      ? (english
+        ? 'Delete the expense "' + item.title + '" (' + money(item.amount) + ')?'
+        : 'Excluir o gasto "' + item.title + '" (' + money(item.amount) + ')?')
+      : english ? "Delete this plan?" : "Excluir este compromisso?";
     if (!window.confirm(confirmMessage)) return;
     if (type === "expense") data.expenses = data.expenses.filter(entry => entry.id !== id);
     else data.events = data.events.filter(entry => entry.id !== id);
@@ -1647,6 +1672,11 @@
     else if (bottomPanel) closeBottomPanel(true);
   });
   window.addEventListener("scroll", updateScrollEffects, { passive: true });
+  window.addEventListener("resize", scheduleSearchViewportSync, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", scheduleSearchViewportSync, { passive: true });
+    window.visualViewport.addEventListener("scroll", scheduleSearchViewportSync, { passive: true });
+  }
 
   window.addEventListener("beforeinstallprompt", event => {
     event.preventDefault();
