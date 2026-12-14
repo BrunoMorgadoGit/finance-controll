@@ -26,6 +26,10 @@
   const appRoot = document.getElementById("app");
   const modalRoot = document.getElementById("modal-root");
   const toastRoot = document.getElementById("toast");
+  const preferences = window.MeuMesPreferences;
+  const translations = window.MeuMesI18n;
+  const currentLocale = () => preferences ? preferences.getLocale() : "pt-BR";
+  const translate = value => translations ? translations.text(value) : String(value == null ? "" : value);
   const now = new Date();
   const todayKey = toDateKey(now);
 
@@ -62,6 +66,8 @@
     left: '<path d="m15 18-6-6 6-6"/>',
     right: '<path d="m9 18 6-6-6-6"/>',
     phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10 18.5h4"/>',
+    moon: '<path d="M20.5 14.2A8.7 8.7 0 0 1 9.8 3.5 8.8 8.8 0 1 0 20.5 14.2Z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
     shield: '<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
@@ -482,7 +488,7 @@
       const warning = (currentCount
         ? "Este backup contém " + importedSummary + " e substituirá os " + currentSummary + " atualmente salvos. Essa troca não pode ser desfeita neste app."
         : "Este backup contém " + importedSummary + ".") + integrityNotice + " Deseja continuar?";
-      if (!window.confirm(warning)) {
+      if (!window.confirm(translate(warning))) {
         setBackupStatus("Restauração cancelada. Seus dados não foram alterados.", "neutral");
         return;
       }
@@ -534,26 +540,26 @@
   }
 
   function money(value) {
-    return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(value) || 0);
+    return new Intl.NumberFormat(currentLocale(), { style: "currency", currency: "BRL" }).format(Number(value) || 0);
   }
 
   function monthLabel(date) {
-    return date.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+    return date.toLocaleDateString(currentLocale(), { month: "long", year: "numeric" });
   }
 
   function monthShort(date) {
-    return date.toLocaleDateString("pt-BR", { month: "short" }).replace(".", "");
+    return date.toLocaleDateString(currentLocale(), { month: "short" }).replace(/\.$/, "");
   }
 
   function dateLabel(key, longForm) {
     const date = dateFromKey(key);
-    return date.toLocaleDateString("pt-BR", longForm
+    return date.toLocaleDateString(currentLocale(), longForm
       ? { weekday: "long", day: "numeric", month: "long" }
       : { day: "numeric", month: "short" });
   }
 
   function fullTodayLabel() {
-    return now.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
+    return now.toLocaleDateString(currentLocale(), { weekday: "long", day: "numeric", month: "long" });
   }
 
   function makeId() {
@@ -565,13 +571,34 @@
     return bankList.find(item => item.id === bankId) || bankList[bankList.length - 1];
   }
 
+  function bankLabel(bankId) {
+    const bank = bankInfo(bankId);
+    return bank.id === "Outro" && currentLocale() === "en-US" ? "Other" : bank.label;
+  }
+
   function bankMark(bankId, small) {
     const bank = bankInfo(bankId);
-    return '<span class="bank-mark ' + bank.className + (small ? " small" : "") + '" title="' + escapeHtml(bank.label) + '" aria-label="' + escapeHtml(bank.label) + '">' + escapeHtml(bank.initials) + "</span>";
+    return '<span class="bank-mark ' + bank.className + (small ? " small" : "") + '" title="' + escapeHtml(bankLabel(bank.id)) + '" aria-label="' + escapeHtml(bankLabel(bank.id)) + '">' + escapeHtml(bank.initials) + "</span>";
   }
 
   function categoryInfo(categoryId) {
     return categories.find(item => item.id === categoryId) || categories[categories.length - 1];
+  }
+
+  function categoryLabel(categoryId) {
+    if (currentLocale() !== "en-US") return categoryInfo(categoryId).id;
+    const labels = {
+      "Alimentação": "Food",
+      "Transporte": "Transport",
+      "Casa": "Home",
+      "Estudos": "Education",
+      "Saúde": "Health",
+      "Lazer": "Leisure",
+      "Games": "Gaming",
+      "Contas": "Bills",
+      "Outros": "Other"
+    };
+    return labels[categoryInfo(categoryId).id];
   }
 
   function thisMonthExpenses() {
@@ -635,7 +662,7 @@
       : "";
     const seriesPaths = isEmpty ? "" : '<path class="chart-area" d="' + areaPath + '"/><path class="chart-line" d="' + linePath + '"/>' + circles;
     const svg = '<svg class="' + (compact ? "" : "line-chart") + '" viewBox="0 0 ' + width + " " + height + '" role="img" aria-label="Gastos dos últimos ' + values.length + ' meses">' +
-      '<defs><linearGradient id="' + (compact ? "summaryFill" : "mainFill") + '" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="' + (compact ? "#a9d9b6" : "#8bbf9a") + '" stop-opacity=".28"/><stop offset="100%" stop-color="' + (compact ? "#a9d9b6" : "#8bbf9a") + '" stop-opacity=".01"/></linearGradient></defs>' +
+      '<defs><linearGradient id="' + (compact ? "summaryFill" : "mainFill") + '" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="var(--chart-fill)" stop-opacity=".28"/><stop offset="100%" stop-color="var(--chart-fill)" stop-opacity=".01"/></linearGradient></defs>' +
       grid + seriesPaths + "</svg>";
     return '<div class="' + (compact ? "summary-chart" : "chart-wrap") + (isEmpty ? " is-empty" : "") + '">' +
       (compact ? '<div class="summary-chart-head"><span>Últimos meses</span><span>' + money(values[values.length - 1].value) + "</span></div>" : "") +
@@ -684,7 +711,7 @@
       const key = categoryInfo(item.category).id;
       totals[key] = (totals[key] || 0) + (Number(item.amount) || 0);
     });
-    const items = Object.keys(totals).map(key => ({ name: key, value: totals[key], icon: categoryInfo(key).icon }))
+    const items = Object.keys(totals).map(key => ({ name: categoryLabel(key), value: totals[key], icon: categoryInfo(key).icon }))
       .sort((a, b) => b.value - a.value);
     const max = Math.max.apply(null, items.map(item => item.value).concat([1]));
     const list = items.length
@@ -711,7 +738,7 @@
   function renderBillRow(item) {
     const overdue = item.dueDate < todayKey;
     return '<div class="bill-row">' + bankMark(item.bank, true) +
-      '<div class="bill-copy"><div class="bill-name">' + escapeHtml(item.title) + '</div><div class="bill-meta">' + escapeHtml(dueDescription(item.dueDate)) + "</div></div>" +
+      '<div class="bill-copy"><div class="bill-name" data-user-content>' + escapeHtml(item.title) + '</div><div class="bill-meta">' + escapeHtml(dueDescription(item.dueDate)) + "</div></div>" +
       '<span class="bill-amount' + (overdue ? " overdue" : "") + '">' + money(item.amount) + "</span>" +
       '<button class="paid-button" type="button" data-action="toggle-paid" data-id="' + escapeHtml(item.id) + '" aria-label="Marcar ' + escapeHtml(item.title) + ' como paga">' + icon("check") + "</button></div>";
   }
@@ -735,7 +762,7 @@
     }
     const editButton = '<button class="row-edit" type="button" data-action="edit-expense" data-id="' + escapeHtml(item.id) + '" aria-label="Editar ' + escapeHtml(item.title) + '">' + icon("edit") + "</button>";
     return '<div class="expense-row">' + bankMark(item.bank, false) +
-          '<div class="expense-copy"><div class="expense-name">' + escapeHtml(item.title) + '</div>' + (typeof item.reason === "string" && item.reason.trim() ? '<div class="expense-reason">' + escapeHtml(item.reason) + '</div>' : "") + '<div class="expense-meta"><span>' + category.icon + " " + escapeHtml(item.category || "Outros") + '</span><span class="meta-separator"></span><span>' + escapeHtml(dateLabel(date, false)) + "</span>" + (duePill ? '<span class="meta-separator"></span>' + duePill : "") + "</div></div>" +
+          '<div class="expense-copy"><div class="expense-name" data-user-content>' + escapeHtml(item.title) + '</div>' + (typeof item.reason === "string" && item.reason.trim() ? '<div class="expense-reason" data-user-content>' + escapeHtml(item.reason) + '</div>' : "") + '<div class="expense-meta"><span>' + category.icon + " " + escapeHtml(categoryLabel(item.category || "Outros")) + '</span><span class="meta-separator"></span><span>' + escapeHtml(dateLabel(date, false)) + "</span>" + (duePill ? '<span class="meta-separator"></span>' + duePill : "") + "</div></div>" +
       '<span class="expense-amount">' + money(item.amount) + "</span>" + editButton + "</div>";
   }
 
@@ -803,13 +830,13 @@
     const expenses = data.expenses.filter(item => item.date === selectedDate);
     const bills = data.expenses.filter(item => item.dueDate === selectedDate);
     const eventRows = events.map(item =>
-      '<div class="agenda-item"><span class="agenda-icon">' + icon("calendar") + '</span><div class="agenda-copy"><div class="agenda-name">' + escapeHtml(item.title) + '</div><div class="agenda-time">' + (item.time ? escapeHtml(item.time) : "Sem horário") + "</div>" + (item.note ? '<div class="agenda-note">' + escapeHtml(item.note) + "</div>" : "") + '</div><button class="row-edit" type="button" data-action="edit-event" data-id="' + escapeHtml(item.id) + '" aria-label="Editar compromisso">' + icon("edit") + "</button></div>"
+      '<div class="agenda-item"><span class="agenda-icon">' + icon("calendar") + '</span><div class="agenda-copy"><div class="agenda-name" data-user-content>' + escapeHtml(item.title) + '</div><div class="agenda-time">' + (item.time ? escapeHtml(item.time) : "Sem horário") + "</div>" + (item.note ? '<div class="agenda-note" data-user-content>' + escapeHtml(item.note) + "</div>" : "") + '</div><button class="row-edit" type="button" data-action="edit-event" data-id="' + escapeHtml(item.id) + '" aria-label="Editar compromisso">' + icon("edit") + "</button></div>"
     ).join("");
     const expenseRows = expenses.map(item =>
-      '<div class="agenda-item"><span class="agenda-icon spend">' + icon("receipt") + '</span><div class="agenda-copy"><div class="agenda-name">' + escapeHtml(item.title) + '</div><div class="agenda-time">' + escapeHtml(item.category || "Outros") + " · " + money(item.amount) + "</div>" + (typeof item.reason === "string" && item.reason.trim() ? '<div class="agenda-note">' + escapeHtml(item.reason) + "</div>" : "") + "</div>" + bankMark(item.bank, true) + "</div>"
+      '<div class="agenda-item"><span class="agenda-icon spend">' + icon("receipt") + '</span><div class="agenda-copy"><div class="agenda-name" data-user-content>' + escapeHtml(item.title) + '</div><div class="agenda-time">' + escapeHtml(categoryLabel(item.category || "Outros")) + " · " + money(item.amount) + "</div>" + (typeof item.reason === "string" && item.reason.trim() ? '<div class="agenda-note" data-user-content>' + escapeHtml(item.reason) + "</div>" : "") + "</div>" + bankMark(item.bank, true) + "</div>"
     ).join("");
     const billRows = bills.filter(item => item.date !== selectedDate).map(item =>
-      '<div class="agenda-item"><span class="agenda-icon">' + icon(item.paid ? "check" : "clock") + '</span><div class="agenda-copy"><div class="agenda-name">' + escapeHtml(item.title) + '</div><div class="agenda-time">' + (item.paid ? "Pagamento marcado como pago" : "Vencimento · " + money(item.amount)) + "</div></div>" + bankMark(item.bank, true) + "</div>"
+      '<div class="agenda-item"><span class="agenda-icon">' + icon(item.paid ? "check" : "clock") + '</span><div class="agenda-copy"><div class="agenda-name" data-user-content>' + escapeHtml(item.title) + '</div><div class="agenda-time">' + (item.paid ? "Pagamento marcado como pago" : "Vencimento · " + money(item.amount)) + "</div></div>" + bankMark(item.bank, true) + "</div>"
     ).join("");
     const allRows = eventRows + billRows + expenseRows;
     const content = allRows || '<div class="empty-panel" style="padding:18px 5px"><div class="empty-icon">' + icon("sparkle") + '</div><strong>Dia livre por enquanto</strong><p>Adicione um compromisso ou registre um gasto para esta data.</p><button class="button-secondary" type="button" data-action="add-event">' + icon("plus") + "Anotar compromisso</button></div>";
@@ -818,7 +845,12 @@
   }
 
   function renderCalendar() {
-    const weekdays = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"].map(day => '<div class="weekday">' + day + "</div>").join("");
+    const monday = new Date(2026, 0, 5);
+    const weekdays = Array.from({ length: 7 }, (_, index) => {
+      const day = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index);
+      const label = day.toLocaleDateString(currentLocale(), { weekday: "short" }).replace(/\.$/, "");
+      return '<div class="weekday">' + escapeHtml(currentLocale() === "pt-BR" ? label.toLocaleLowerCase("pt-BR") : label) + "</div>";
+    }).join("");
     return '<div class="page-heading"><div><p class="eyebrow">Sua agenda</p><h1>Calendário</h1><p class="page-description">Compromissos e datas de pagamento.</p></div><button class="button-secondary" type="button" data-action="add-event">' + icon("plus") + "Novo compromisso</button></div>" +
       monthSwitch() +
       '<div class="calendar-layout"><section class="card calendar-card" aria-label="Calendário mensal"><div class="calendar-weekdays">' + weekdays + '</div><div class="calendar-grid">' + renderCalendarGrid() + '</div><div class="calendar-legend"><span><i class="calendar-dot"></i>Gastos</span><span><i class="calendar-dot event"></i>Compromissos ou vencimentos</span></div></section>' +
@@ -900,7 +932,7 @@
   }
 
   function normalizeSearchText(value) {
-    return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
+    return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase(currentLocale());
   }
 
   function renderBottomSearchResults(query) {
@@ -909,9 +941,9 @@
 
     const matches = [];
     data.expenses.forEach(item => {
-      const searchText = [item.title, item.reason, item.category, item.bank, dateLabel(item.date, false), item.dueDate && dateLabel(item.dueDate, false)].join(" ");
+      const searchText = [item.title, item.reason, item.category, categoryLabel(item.category), item.bank, bankLabel(item.bank), dateLabel(item.date, false), item.dueDate && dateLabel(item.dueDate, false)].join(" ");
       if (normalizeSearchText(searchText).includes(normalizedQuery)) {
-        matches.push({ type: "expense", id: item.id, title: item.title, detail: [item.category, dateLabel(item.date, false)].filter(Boolean).join(" · "), value: money(item.amount), date: item.date });
+        matches.push({ type: "expense", id: item.id, title: item.title, detail: [categoryLabel(item.category), dateLabel(item.date, false)].filter(Boolean).join(" · "), value: money(item.amount), date: item.date });
       }
     });
     data.events.forEach(item => {
@@ -925,7 +957,7 @@
 
     const resultLabel = matches.length === 1 ? "1 resultado" : matches.length + " resultados";
     return '<p class="drawer-result-count" role="status">' + resultLabel + (matches.length > 6 ? " · mostrando os 6 mais recentes" : "") + '</p><div class="drawer-results">' + matches.slice(0, 6).map(item =>
-      '<button class="drawer-result" type="button" data-action="open-search-result-' + item.type + '" data-id="' + escapeHtml(item.id) + '"><span class="drawer-result-icon' + (item.type === "event" ? " event" : "") + '">' + icon(item.type === "event" ? "calendar" : "receipt") + '</span><span class="drawer-result-copy"><strong>' + escapeHtml(item.title) + '</strong><small>' + escapeHtml(item.detail) + '</small></span>' + (item.value ? '<span class="drawer-result-value">' + escapeHtml(item.value) + "</span>" : "") + "</button>"
+      '<button class="drawer-result" type="button" data-action="open-search-result-' + item.type + '" data-id="' + escapeHtml(item.id) + '"><span class="drawer-result-icon' + (item.type === "event" ? " event" : "") + '">' + icon(item.type === "event" ? "calendar" : "receipt") + '</span><span class="drawer-result-copy"><strong data-user-content>' + escapeHtml(item.title) + '</strong><small>' + escapeHtml(item.detail) + '</small></span>' + (item.value ? '<span class="drawer-result-value">' + escapeHtml(item.value) + "</span>" : "") + "</button>"
     ).join("") + "</div>";
   }
 
@@ -1009,17 +1041,25 @@
     const viewContent = activeView === "calendar" ? renderCalendar() : activeView === "expenses" ? renderExpenses() : renderHome();
     const viewClass = viewTransitionPending ? " view-reveal view-slide-" + viewSlideDirection : "";
     const shellClasses = "app-shell" + (bottomPanel ? " bottom-panel-open" : "") + (bottomPanel === "actions" || bottomPanel === "shortcuts" ? " actions-panel-open" : "");
+    const theme = preferences ? preferences.getTheme() : "light";
+    const english = currentLocale() === "en-US";
+    const themeAction = theme === "dark" ? (english ? "Enable light theme" : "Ativar tema claro") : (english ? "Enable dark theme" : "Ativar tema escuro");
+    const languageAction = english ? "Mudar idioma para português" : "Mudar idioma para inglês";
     appRoot.innerHTML =
       '<div class="' + shellClasses + '"><aside class="sidebar"><a class="brand" href="./" data-view="home" aria-label="Meu mês, início"><span class="brand-mark">M</span><span><strong class="brand-name">Meu mês</strong><small class="brand-sub">gastos e compromissos</small></span></a>' +
         '<div class="sidebar-label">Menu</div><nav class="nav-list" aria-label="Navegação principal">' + navButton("home", "Início", "home") + navButton("calendar", "Agenda", "calendar") + navButton("expenses", "Gastos", "receipt") + '</nav>' +
         '<div class="sidebar-spacer"></div><div class="privacy-note">' + icon("shield") + "<span>Seus registros ficam salvos neste navegador, sem conta ou sincronização.</span></div>" +
         '<button class="install-side" type="button" data-action="install">' + icon("phone") + "Adicionar à tela inicial</button></aside>" +
         '<section class="main-shell"><header class="topbar"><div class="topbar-caption">' + escapeHtml(fullTodayLabel()) + '</div><div class="mobile-brand"><span class="brand-mark">M</span><strong class="brand-name">Meu mês</strong></div>' +
-          '<div class="topbar-actions"><button class="icon-button" type="button" data-action="install" aria-label="Adicionar à tela inicial">' + icon("phone") + '</button><button class="button-primary" type="button" data-action="add-expense">' + icon("plus") + "Novo gasto</button></div></header>" +
+          '<div class="topbar-actions"><button class="icon-button theme-toggle" type="button" data-action="toggle-theme" aria-label="' + escapeHtml(themeAction) + '" title="' + escapeHtml(themeAction) + '" aria-pressed="' + (theme === "dark") + '">' + icon(theme === "dark" ? "sun" : "moon") + '</button><button class="language-toggle" type="button" data-action="toggle-language" aria-label="' + escapeHtml(languageAction) + '" title="' + escapeHtml(languageAction) + '">' + (english ? "PT" : "EN") + '</button><button class="icon-button install-mobile" type="button" data-action="install" aria-label="Adicionar à tela inicial">' + icon("phone") + '</button><button class="button-primary" type="button" data-action="add-expense">' + icon("plus") + "Novo gasto</button></div></header>" +
           '<main id="main-content" class="content' + viewClass + '" tabindex="-1">' + viewContent + "</main></section>" +
         renderBottomNav() + renderBottomPanel() +
         '<button class="back-to-top" type="button" data-action="back-to-top" aria-label="Voltar ao topo" title="Voltar ao topo">' + icon("up") + "</button></div>";
     modalRoot.innerHTML = renderModal(modalExpandPending);
+    if (translations) {
+      translations.translate(appRoot);
+      translations.translate(modalRoot);
+    }
     const appShell = appRoot.querySelector(".app-shell");
     if (appShell) appShell.inert = Boolean(activeModal);
     updateScrollEffects();
@@ -1038,14 +1078,14 @@
 
   function renderBankOptions(selected) {
     return bankList.map(bank =>
-      '<option value="' + escapeHtml(bank.id) + '"' + (bank.id === selected ? " selected" : "") + ">" + escapeHtml(bank.label) + "</option>"
+      '<option value="' + escapeHtml(bank.id) + '"' + (bank.id === selected ? " selected" : "") + ">" + escapeHtml(bankLabel(bank.id)) + "</option>"
     ).join("");
   }
 
   function renderCategoryPicker(selected) {
     const selectedCategory = categories.some(category => category.id === selected) ? selected : categories[0].id;
     return categories.map(category =>
-      '<label class="category-option"><input class="category-option-input" type="radio" name="category" value="' + escapeHtml(category.id) + '"' + (category.id === selectedCategory ? " checked" : "") + ' required><span class="category-option-visual"><span class="category-option-icon" aria-hidden="true">' + category.icon + '</span><span class="category-option-label">' + escapeHtml(category.id) + "</span></span></label>"
+      '<label class="category-option"><input class="category-option-input" type="radio" name="category" value="' + escapeHtml(category.id) + '"' + (category.id === selectedCategory ? " checked" : "") + ' required><span class="category-option-visual"><span class="category-option-icon" aria-hidden="true">' + category.icon + '</span><span class="category-option-label">' + escapeHtml(categoryLabel(category.id)) + "</span></span></label>"
     ).join("");
   }
 
@@ -1086,7 +1126,7 @@
           '<div class="field full"><label class="field-label-with-icon" for="event-title">' + icon("calendar") + 'O que você precisa lembrar?</label><input id="event-title" name="title" type="text" maxlength="80" placeholder="Ex.: consulta, reunião, aula…" value="' + escapeHtml(item ? item.title : "") + '" required autocomplete="off"></div>' +
           '<div class="field"><label class="field-label-with-icon" for="event-date">' + icon("calendar") + 'Data</label><input id="event-date" name="date" type="date" value="' + escapeHtml(dateValue) + '" required></div>' +
           '<div class="field"><label class="field-label-with-icon" for="event-time">' + icon("clock") + 'Horário <span class="optional-label">(opcional)</span></label><input id="event-time" name="time" type="time" value="' + escapeHtml(item ? item.time || "" : "") + '"></div>' +
-          '<div class="field full"><label class="field-label-with-icon" for="event-note">' + icon("file") + 'Observação <span class="optional-label">(opcional)</span></label><textarea id="event-note" name="note" maxlength="180" placeholder="Um detalhe que você não quer esquecer…">' + escapeHtml(item ? item.note || "" : "") + "</textarea></div>" +
+          '<div class="field full"><label class="field-label-with-icon" for="event-note">' + icon("file") + 'Observação <span class="optional-label">(opcional)</span></label><textarea id="event-note" name="note" maxlength="180" placeholder="Um detalhe que você não quer esquecer…" data-user-content>' + escapeHtml(item ? item.note || "" : "") + "</textarea></div>" +
         '</div><p class="form-error" data-form-error role="alert" aria-live="polite"></p><div class="form-actions">' +
           (item ? '<button class="button-danger" type="button" data-action="delete-event" data-id="' + escapeHtml(item.id) + '">' + icon("trash") + "Excluir" : "<span></span>") +
           '<div class="form-actions-end"><button class="button-secondary" type="button" data-action="close-modal">Cancelar</button><button class="button-primary" type="submit">' + icon("check") + (item ? "Salvar" : "Anotar compromisso") + "</button></div></div></form></section></div>";
@@ -1096,7 +1136,7 @@
 
   function showToast(message, kind) {
     const sequence = ++toastSequence;
-    toastRoot.textContent = message;
+    toastRoot.textContent = translate(message);
     toastRoot.classList.remove("success");
     toastRoot.classList.add("show");
     if (kind === "success" && toastRoot.classList.contains("show")) toastRoot.classList.add("success");
@@ -1126,7 +1166,10 @@
 
   function closeModal(force) {
     const form = modalRoot.querySelector("form");
-    if (!force && form && form.dataset.dirty === "true" && !window.confirm("Você tem alterações não salvas. Deseja descartá-las?")) return;
+    const discardMessage = currentLocale() === "en-US"
+      ? "You have unsaved changes. Do you want to discard them?"
+      : "Você tem alterações não salvas. Deseja descartá-las?";
+    if (!force && form && form.dataset.dirty === "true" && !window.confirm(discardMessage)) return;
     activeModal = null;
     render();
     const returnFocus = modalReturnFocus;
@@ -1187,8 +1230,10 @@
     const list = type === "expense" ? data.expenses : data.events;
     const item = list.find(entry => entry.id === id);
     if (!item) return;
-    const label = type === "expense" ? "gasto" : "compromisso";
-    if (!window.confirm("Excluir este " + label + "?")) return;
+    const confirmMessage = currentLocale() === "en-US"
+      ? "Delete this " + (type === "expense" ? "expense" : "plan") + "?"
+      : "Excluir este " + (type === "expense" ? "gasto" : "compromisso") + "?";
+    if (!window.confirm(confirmMessage)) return;
     if (type === "expense") data.expenses = data.expenses.filter(entry => entry.id !== id);
     else data.events = data.events.filter(entry => entry.id !== id);
     if (!saveData()) {
@@ -1220,7 +1265,7 @@
   function showFormError(form, message) {
     const error = form.querySelector("[data-form-error]");
     if (!error) return;
-    error.textContent = message;
+    error.textContent = translate(message);
     error.classList.add("visible");
     const field = form.querySelector(":invalid");
     if (field) field.focus();
@@ -1276,7 +1321,10 @@
       const input = appRoot.querySelector("#bottom-search-input");
       const results = appRoot.querySelector("#bottom-search-results");
       if (input) input.value = "";
-      if (results) results.innerHTML = renderBottomSearchResults("");
+      if (results) {
+        results.innerHTML = renderBottomSearchResults("");
+        if (translations) translations.translate(results);
+      }
       button.classList.remove("visible");
       input?.focus({ preventScroll: true });
     } else if (action === "bottom-add-expense" || action === "bottom-add-event") {
@@ -1345,6 +1393,18 @@
       if (input) input.click();
     } else if (action === "install") {
       installApp();
+    } else if (action === "toggle-theme") {
+      const nextTheme = preferences && preferences.getTheme() === "dark" ? "light" : "dark";
+      const saved = preferences ? preferences.setTheme(nextTheme) : false;
+      render();
+      appRoot.querySelector('[data-action="toggle-theme"]')?.focus({ preventScroll: true });
+      if (!saved) showToast("A preferência não pôde ser salva neste navegador; ela vale até fechar a página.");
+    } else if (action === "toggle-language") {
+      const nextLocale = currentLocale() === "en-US" ? "pt-BR" : "en-US";
+      const saved = preferences ? preferences.setLocale(nextLocale) : false;
+      render();
+      appRoot.querySelector('[data-action="toggle-language"]')?.focus({ preventScroll: true });
+      if (!saved) showToast("A preferência não pôde ser salva neste navegador; ela vale até fechar a página.");
     } else if (action === "back-to-top") {
       const prefersReducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       window.scrollTo({ top: 0, behavior: prefersReducedMotion ? "auto" : "smooth" });
@@ -1497,7 +1557,10 @@
     bottomSearchQuery = event.target.value;
     const results = appRoot.querySelector("#bottom-search-results");
     const clearButton = appRoot.querySelector(".search-clear");
-    if (results) results.innerHTML = renderBottomSearchResults(bottomSearchQuery);
+    if (results) {
+      results.innerHTML = renderBottomSearchResults(bottomSearchQuery);
+      if (translations) translations.translate(results);
+    }
     if (clearButton) clearButton.classList.toggle("visible", Boolean(bottomSearchQuery));
   });
   appRoot.addEventListener("pointerdown", event => {
@@ -1590,6 +1653,7 @@
     deferredInstallPrompt = event;
   });
   window.addEventListener("appinstalled", () => showToast("Meu mês foi adicionado à tela inicial.", "success"));
+  window.addEventListener("meu-mes-system-theme-change", () => render());
   if ("serviceWorker" in navigator && window.isSecureContext) {
     window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
   }

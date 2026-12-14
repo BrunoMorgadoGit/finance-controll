@@ -1,11 +1,14 @@
-const CACHE_NAME = "meu-mes-shell-v3";
+const CACHE_NAME = "meu-mes-shell-v4";
 const CACHE_PREFIX = "meu-mes-shell-";
 const APP_FILES = [
   "./",
   "./index.html",
   "./styles.css",
+  "./preferences.js",
+  "./i18n.js",
   "./app.js",
   "./manifest.webmanifest",
+  "./manifest.en.webmanifest",
   "./icons/icon.svg",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
@@ -14,8 +17,11 @@ const ALLOWED_PATH_SUFFIXES = new Set([
   "/",
   "/index.html",
   "/styles.css",
+  "/preferences.js",
+  "/i18n.js",
   "/app.js",
   "/manifest.webmanifest",
+  "/manifest.en.webmanifest",
   "/icons/icon.svg",
   "/icons/icon-192.png",
   "/icons/icon-512.png"

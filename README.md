@@ -37,12 +37,15 @@ Este projeto é estático e não precisa instalar dependências nem executar uma
 - dist/index.html: estrutura da interface.
 - dist/styles.css: visual responsivo para celular.
 - dist/app.js: registros, calendário, gráficos e armazenamento local.
+- dist/i18n.js: textos em português e inglês.
+- dist/preferences.js: tema, idioma e metadados de carregamento.
 - dist/manifest.webmanifest: nome, ícones e modo de instalação do PWA.
+- dist/manifest.en.webmanifest: metadados de instalação em inglês.
 - dist/sw.js: cache da interface para acesso offline após a primeira visita.
 - vercel.json: configura dist como pasta publicada na Vercel.
 
 ## Dados e instalação
 
-Os lançamentos ficam no armazenamento local do navegador. Não há login, Supabase, API ou sincronização entre aparelhos nesta versão. Limpar os dados do navegador apaga os registros.
+Os lançamentos ficam no armazenamento local do navegador. Não há login, Supabase, API ou sincronização entre aparelhos nesta versão. O tema e o idioma escolhidos também são salvos localmente, em preferências separadas dos registros. Limpar os dados do navegador apaga os registros e as preferências.
 
 No Android, abra o endereço HTTPS no Chrome e use o menu para escolher Instalar app ou Adicionar à tela inicial. Isto instala o PWA; o arquivo não é um APK nativo.
